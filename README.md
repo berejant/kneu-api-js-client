@@ -1,80 +1,162 @@
-# JS client for KNEU RESTful API Service
+# JS client for the KNEU RESTful API
 
-This JS Library provide programmatic user-friendly interface to work with [the KNEU RESTful API and OAuth 2.0](http://docs.kneu.apiary.io/).
+[![Tests](https://github.com/berejant/kneu-api-js-client/actions/workflows/tests.yml/badge.svg)](https://github.com/berejant/kneu-api-js-client/actions/workflows/tests.yml)
 
-JS-бібліотека забезпечує зручний програмний інтерфейс для роботи з [КНЕУ RESTful API та протоколом OAuth 2.0](http://docs.kneu.apiary.io/).
-Бібліотека розрахована на роботу в браузері.
-Для роботи бібліотеки потрібно отримати client_id, client_secret, а також повідомити перелік доменних імен пов'язаних з вашим додатком.
-Доступ до API можливий лише з визначеного дозволенного переліку доменних імен.
+A JavaScript library for working with the [KNEU RESTful API](http://docs.kneu.apiary.io/) from the browser.
+It has no dependencies.
 
-## Встановлення
+Before you start, get a `client_id` and a `client_secret` from the KNEU administrator and tell them the domain names of
+your application: browsers can call the API only from the domains registered for it.
 
-Додати бібліотеку до Вашого проекту за допомогою NPM або завантажити вихідний код пакету
+## Installation
 
     npm install kneu-api-client
 
-підключити бібліотеку до Вашого веб-проекту
+With a bundler or in Node.js:
+
+```javascript
+import KneuApi from 'kneu-api-client';
+// or
+const KneuApi = require('kneu-api-client');
+```
+
+Or copy `src/kneuApiClient.js` to a public directory of your site and load it with a script tag, which defines the
+global `KneuApi`:
+
 ```html
-   <script src="./kneuApiClient.js"></script>
+<script src="/js/kneuApiClient.js"></script>
 ```
 
-## Ініціалізація
+## Getting an access token
 
-Для ініціалізації бібліотеки потрібен AccessToken, який був отрманний сервером через процедуру [Авторизації сервера](https://kneu.docs.apiary.io/#/introduction/o-auth-2-0/%D0%B0%D0%B2%D1%82%D0%BE%D1%80%D0%B8%D0%B7%D0%B0%D1%86%D1%96%D1%8F-%D1%81%D0%B5%D1%80%D0%B2%D0%B5%D1%80%D0%B0)
+The library needs an access token. Your server obtains it with the
+[server authorization](https://kneu.docs.apiary.io/#/introduction/o-auth-2-0/%D0%B0%D0%B2%D1%82%D0%BE%D1%80%D0%B8%D0%B7%D0%B0%D1%86%D1%96%D1%8F-%D1%81%D0%B5%D1%80%D0%B2%D0%B5%D1%80%D0%B0)
+request and passes it to the page:
+
 ```javascript
-    let api = new KneuApi('{ACCESS_TOKEN}');
+const api = new KneuApi('{ACCESS_TOKEN}');
 ```
 
-У випадку використання разом з [РНР Бібліотекою](https://github.com/berejant/kneu-api), підключення може бути реалізовано у наступному порядку:
-```javascript 
+### Integration with the PHP library
+
+The [PHP library](https://github.com/berejant/kneu-api) (`kneu/api` 2.x) gets the token on the server, so the
+`client_secret` never leaves it. Only the token is forwarded to the frontend.
+
+    composer require kneu/api symfony/http-client nyholm/psr7
+
+```php
 <?php
-  api = Kneu\Api::createWithServerToken(client_id, client_secret);
+// page.php
+require __DIR__ . '/vendor/autoload.php';
+
+use Nyholm\Psr7\Factory\Psr17Factory;
+use Symfony\Component\HttpClient\HttpClient;
+use Symfony\Component\HttpClient\Psr18Client;
+
+// Check here that the visitor is signed in and may see this data (see the warning below)
+
+$psr17Factory = new Psr17Factory();
+$httpClient = new Psr18Client(HttpClient::create(['max_duration' => 20]), $psr17Factory, $psr17Factory);
+
+$serverApi = Kneu\Api::createWithServerToken(
+    $httpClient,
+    $psr17Factory,
+    $psr17Factory,
+    getenv('KNEU_CLIENT_ID'),
+    getenv('KNEU_CLIENT_SECRET'),
+);
+$accessToken = $serverApi->getAccessToken();
+
+header('Cache-Control: private, no-store'); // the page contains a token
 ?>
-<script src="./kneuApiClient.js"></script>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>KNEU faculties</title>
+</head>
+<body>
+<ul id="faculties"></ul>
+
+<script src="/js/kneuApiClient.js"></script>
 <script>
-    let api = new KneuApi('<?= await api.getAccessToken() ?>');
+    const api = new KneuApi(<?= json_encode($accessToken, JSON_HEX_TAG | JSON_THROW_ON_ERROR) ?>);
+
+    api.getFaculties().then(faculties => {
+        for (const faculty of faculties) {
+            const item = document.createElement('li');
+            item.textContent = faculty.name;
+            document.getElementById('faculties').append(item);
+        }
+    }).catch(console.error);
 </script>
+</body>
+</html>
 ```
 
-## Опис методів
+> **Warning.** Anyone who can open the page can read the token and call the API with it until it expires, including
+> `getStudents()`, which returns personal data. Forward the token only to signed-in users you trust with this data.
+> For public pages, call the API on the server and send the browser only the data it needs.
+> Never send the `client_secret` to the browser.
 
-## `getFaculties([object filters = {},] [[number offset = null,] number limit = null]): Promise<object[]>`
-Отримати перелік факультетів
+A token is valid for 2 hours and cannot be renewed. After that the methods reject with an error whose `status` is `403`:
+get a new token from your server (for example, by reloading the page).
+
+To work on behalf of a user (`getUser()`), get the token with `Kneu\Api::createWithOauthToken()` instead.
+
+## Methods
+
+All methods except `getContentRange()` are asynchronous and return a `Promise`.
+
+### Lists
+
+| Method | Returns | Filters |
+| --- | --- | --- |
+| `getFaculties()` | faculties | — |
+| `getDepartments()` | departments with their `faculty` | `faculty_id` |
+| `getTeachers()` | teachers with their `department` and `user` | `faculty_id`, `department_id`, `last_name` |
+| `getSpecialties()` | specialties with their `faculty` | `faculty_id` |
+| `getGroups()` | academic groups with their `specialty` | `faculty_id`, `specialty_id` |
+| `getStudents()` | students with their `user` | `group_id`, `last_name`, `gradebook_id` |
+
+`user` is present only if the teacher or the student has an account on the site.
+
+Every list method takes the same optional arguments:
+
 ```javascript
-await api.getFaculties();
-await api.getFaculties(limit);
-await api.getFaculties(offset, limit);
+await api.getTeachers();                       // all teachers
+await api.getTeachers(limit);
+await api.getTeachers(offset, limit);
+await api.getTeachers({department_id: 21});    // filters
+await api.getTeachers({department_id: [21, 22]}); // any of the values
+await api.getTeachers(filters, limit);
+await api.getTeachers(filters, offset, limit);
+```
 
-let facultiesListExample =
+* `filters` — `object` — conditions from the table above. Filters that are `null` or `undefined` are ignored.
+* `offset` — `integer` — how many items to skip, 0 by default.
+* `limit` — `integer` — the maximum number of items to return, all by default.
+
+The server returns at most 2000 items per request. The library sends as many requests as needed and returns the
+complete list.
+
+<details>
+<summary>Response examples</summary>
+
+`getFaculties()`
+
+```json
 [
-    {
-      "id": 1,
-            "name": "Економіки та управління"
-    },
-    ...
+  {
+    "id": 1,
+    "name": "Економіки та управління"
+  }
 ]
-
 ```
 
-## `getDepartments([object filters = {},] [[number offset = null,] number limit = null]): Promise<object[]>`
-Отримати перелік кафедр
-Дозволяє отримати перелік кафедр. Надає перелік:
-- всіх кафедр відсортованних за id.
-- кафедр вибраного факультету `faculty_id` відсортованних за назвою.
+`getDepartments()`
 
-Об'єкт Кафедра надається разом з даними по зв'язанному об'єкту Факультет.
-
-
-```javascript
-await api.getDepartments(); // all
-await api.getDepartments({faculty_id: 999}); // by faculty id
-await api.getDepartments(filters);
-await api.getDepartments(filters, limit);
-await api.getDepartments(filters, offset, limit);
-await api.getDepartments(offset, limit);
-await api.getDepartments(limit);
-
-let departmentsListExample =
+```json
 [
   {
     "id": 53,
@@ -84,42 +166,13 @@ let departmentsListExample =
       "id": 3,
       "name": "Юридичний інститут"
     }
-  },
-  {
-    "id": 57,
-    "faculty_id": 3,
-    "name": "Іноземних мов юридичного інституту",
-    "faculty": {
-      "id": 3,
-      "name": "Юридичний інститут"
-    }
-  },
-  ...
+  }
 ]
-
 ```
 
-## `getTeachers([object filters = {},] [[number offset = null,] number limit = null]): Promise<object[]>`
-Дозволяє отримати перелік викладачів. Надає перелік:
-- всіх викладачів відсортаванних за id.
-- викладачів певного факультету `faculty_id` або кафедри `department_id` в алфавітному порядку за прізвищем.
-  Об'єкт викладач надається разом даними зв'язаних об'єктів Кафедра та Користувач (User).
+`getTeachers()`
 
-Увага! Обєкт User є необов'язковий. Присутний лише в разі, коли викладач вже зар'єструвався на сайті.
-
-Внутрішня реалізація метода автоматично робить потрібну кількисть запитів до сервера, щоб отримати повний список викладачів.
-
-```javascript
-await api.getTeachers(); // all teachers
-await api.getTeachers({faculty_id: 999}); // by faculty
-await api.getTeachers({department_id: 999}); // by department
-await api.getTeachers(filters);
-await api.getTeachers(filters, limit);
-await api.getTeachers(filters, offset, limit);
-await api.getTeachers(offset, limit);
-await api.getTeachers(limit);
-
-let teachersListExample =
+```json
 [
   {
     "id": 1105,
@@ -128,7 +181,7 @@ let teachersListExample =
     "first_name": "Іван",
     "middle_name": "Іванович",
     "last_name": "Іваненко",
-    "image_url": "https:\/\/kneu.edu.ua\/files\/teacher\/teacher_photo\/thumbnail_1113333.jpg",
+    "image_url": "https://kneu.edu.ua/files/teacher/teacher_photo/thumbnail_1113333.jpg",
     "user": {
       "id": 5019,
       "login": "example@gmail.com"
@@ -138,39 +191,14 @@ let teachersListExample =
       "faculty_id": 3,
       "name": "Цивільного та трудового права"
     }
-  },
-  ...
+  }
 ]
 ```
-## `getSpecialties([object filters = {},] [[number offset = null,] number limit = null]): Promise<object[]>`
-Дозволяє отримати перелік спеціальностей. Надає перелік:
-- всіх спеціальностей сортованних за id
-- спеціальностей певного факультету `faculty_id` сортованних за назвою.
 
-Надається разом із даними зв'язаного об'єкту Факультет.
-Внутрішня реалізація метода автоматично робить потрібну кількисть запитів до сервера, щоб отримати повний список спеціальностей.
+`getSpecialties()`
 
-```javascript
-await api.getSpecialties(); // all specialties
-await api.getSpecialties({faculty_id: 999}); // by faculty
-await api.getSpecialties(filters);
-await api.getSpecialties(filters, limit);
-await api.getSpecialties(filters, offset, limit);
-await api.getSpecialties(offset, limit);
-await api.getSpecialties(limit);
-
-let specialtiesListExample =
+```json
 [
-  {
-    "id": 131,
-    "faculty_id": 9,
-    "code": "6701",
-    "name": "Безпепека інформаційних і комунікаційних систем",
-    "faculty": {
-      "id": 9,
-      "name": "Інститут інформаційних технологій в економіці"
-    }
-  },
   {
     "id": 173,
     "faculty_id": 9,
@@ -180,29 +208,13 @@ let specialtiesListExample =
       "id": 9,
       "name": "Інститут інформаційних технологій в економіці"
     }
-  },
-  ...
+  }
 ]
 ```
 
-## `getGroups([object filters = {},] [[number offset = null,] number limit = null]): Promise<object[]>`
-Дозволяє отримати перелік академічних груп. Надає перелік:
-- всіх академічних груп відсортованних за id;
-- академичніних груп певної спеціальності `specialty_id` або факультету `faculty_id` відсортованних за назвою спеціальності та назвою групи
+`getGroups()`
 
-Об'єкт група надається разом із зв'заним об'єктом спеціальність.
-
-```javascript
-await api.getGroups(); // all groups
-await api.getGroups({faculty_id: 999}); // by faculty
-await api.getGroups({specialty_id: 999}); // by specialty
-await api.getGroups(filters);
-await api.getGroups(filters, limit);
-await api.getGroups(filters, offset, limit);
-await api.getGroups(offset, limit);
-await api.getGroups(limit);
-
-let groupsListExample =
+```json
 [
   {
     "id": 13293,
@@ -215,42 +227,13 @@ let groupsListExample =
       "code": "7.03040101",
       "name": "Правознавство"
     }
-  },
-  {
-    "id": 13297,
-    "specialty_id": 36,
-    "course": 2,
-    "name": "ОА.-201",
-    "specialty": {
-      "id": 36,
-      "faculty_id": 18,
-      "code": "7.03050901",
-      "name": "Облік і аудит"
-    }
-  },
-  ...
+  }
 ]
 ```
 
-## `getStudents([object filters = {},] [[number offset = null,] number limit = null]): Promise<object[]>`
-Дозволяє отримати перелік студентів. Надає перелік:
-- всіх студентів, відсортованних за id
-- студентів певної академічної групи `group_id` підсортованих в алфавітному порядку за прізвищем
+`getStudents()`
 
-Якщо студент зарєстрованний на сайті, додатково до додається інформацію про звязанну сутність користувач (User).
-Якщо студент не зарєстрованний на сайті - інформація про User відсутня у результаті.
-Внутрішня реалізація метода автоматично робить потрібну кількисть запитів до сервера, щоб отримати повний список груп.
-
-```javascript
-await api.getStudents(); // all students
-await api.getStudents({group_id: 999}); // by group and order by name 
-await api.getStudents(filters);
-await api.getStudents(filters, limit);
-await api.getStudents(filters, offset, limit);
-await api.getStudents(offset, limit);
-await api.getStudents(limit);
-
-let studentsListExample =
+```json
 [
   {
     "id": 444,
@@ -266,110 +249,71 @@ let studentsListExample =
       "id": 32664,
       "login": "example@gmail.com"
     }
-  },
-  ...
+  }
 ]
 ```
 
-* **Parameters:**
-    * `filters` — `object` — фільтр для вибірки певних об'єктів
-    * `offset` — `integer` — зсув об'єктів у видачі. Аналог SQL LIMIT [offset], [limit];
-    * `limit` — `number` — кількість об'єктів у видачі (MAX = 2000). Аналог SQL LIMIT [offset], [limit];
-* **Returns:** `array`
-* **Throws:**
-    * `Error`
+</details>
 
-## `getFaculty(integer id): Promise<object>`
-Отримати факультет зі вказаним id
+### Single entities
 
-## `getDepartment(integer id): Promise<object>`
-Отримати кафедру зі вказаним id
+`getFaculty(id)`, `getDepartment(id)`, `getTeacher(id)`, `getSpecialty(id)`, `getGroup(id)`, `getStudent(id)`
+return the entity with the given id. If there is none, they reject with an error whose `status` is `404`.
 
-## `getTeacher(integer id): Promise<object>`
-Отримати викладача зі вказаним id
+### `getUser()`
 
-## `getSpecialty(integer id): Promise<object>`
-Отримати спеціальність зі вказаним id
+Returns the user the token was issued to: `id`, `email`, `name`, `last_name`, `first_name`, `middle_name`, `type`, and
+the ids of the linked student (`student_id`, `group_id`) or teacher (`teacher_id`, `department_id`).
+A server token has no user, so with it the method rejects with status `403`.
 
-## `getGroup(integer id): Promise<object>`
-Отримати групу зі вказаним id
+### `getContentRange(key)`
 
-## `getStudent(integer id): Promise<object>`
-Отримати студента зі вказаним id
-
-
-## `getContentRange(key)`
-
-Дозволяє отримати Meta-інформацію про загальну кількість об'єктів певної сутності (для переліку викладачів, спеціальностей, факультетів тощо).
-Інформація надається із заголовку Content-Range, тому метод `getContentRange()` може надати інформацію лише після виконання методу (запиту) на отримання переліку об'єктів певної сутності.
-Наприклад, метод `getContentRange()` доцільно викликати після виконання методів `getTeachers()`, `getGroups()`, `getSpecialities()` тощо.
-Детальніше застосування методу `getContentRange()` подано в прикладі коду нижче (у розділі [**Авторизація серверу та імпорт бази даних**](#Авторизація-серверу-та-імпорт-бази-даних)).
-
-* **Parameters:** `key` — `string` — enum("total", "start", "end")
-    * **total** - загальна кількість об'єктів (total count from database)
-    * **start** - початок зсуву даних починаючи під початку (від 0). Аналог SQL LIMIT [start], 100. Іншими словам - індексу першого об'єкту з останнього запиту в загальному переліку об'єктів.
-    * **end** - кінець зсуву даних. [end] = [start] + [limit] - 1 за аналогією з SQL LIMIT [start], [limit]. Іншими словам - індексу останнього об'єкту з останнього запиту в загальному переліку об'єктів.
-    * Якщо значення `key` не задано, то метод поверне масив з ключами **start**, **end**, **total**.
-* **Returns:** `array|integer|null`
-
-## Приклад використання
-
-### Авторизація серверу та імпорт даних
+Returns the position of the last received page in the whole list. Call it after a list method.
 
 ```javascript
-let api = new KneuApi('{ACCESS_TOKEN}');
+const students = await api.getStudents({group_id: 17867}, 10);
+api.getContentRange('total'); // how many students the group has
+api.getContentRange();        // {start: 0, end: 9, total: 25}
+```
 
+* `key` — `"start"`, `"end"` (indexes of the first and the last item of the page, from 0) or `"total"`.
+  The value is `null` if it is unknown.
+* Without `key` it returns an object with all three, or `{}` if they are unknown.
+
+If you run several requests on one `KneuApi` object at the same time, the range is that of the one that finished last.
+
+## Error handling
+
+If a request fails, the promise rejects with an `Error`. For an error response of the server, `message` is the text
+from the API and `status` is the HTTP status. If the server could not be reached, or the domain of the page is not
+registered for your application, it is the `TypeError` of `fetch()`, without a `status`.
+
+```javascript
 try {
-    for (let teacher of await api.getTeachers()) {
-        console.log(teacher);
+    for (const department of await api.getDepartments({faculty_id: 3})) {
+        console.log(department.name);
     }
-
-    for (let teacher of await api.getTeachers({department_id: 21})) {
-        console.log(teacher);
-    }
-
-    for (let teacher of await api.getTeachers({faculty_id: 3})) {
-        console.log(teacher);
-    }
-
-    for (let department of await api.getDepartments({faculty_id: 3})) {
-        console.log(department);
-    }
-
-    for (let student of await api.getStudents({group_id: 17867})) {
-        console.log(student);
-    }
-
 } catch (e) {
-    console.log(e);
+    if (e.status === 403) {
+        // the token is invalid or has expired
+    } else {
+        console.error(e);
+    }
 }
 ```
 
-### async/await
-Всі методи классу `KneuApi` є асинхроними. Виклакати їх потрібно:
- 1) В асинхроних функціях з ключовими словом await
-```javascript
-document.addEventListener("DOMContentLoaded", async function() {
-    try {
-      let departments = await api.getDepartments({faculty_id: 3});
-      for (let department of departments) {
-        console.log(department);
-      }
-    } catch (e) {
-        console.log(e);
-    }
-});
-```
- 2) В синхроних (звичайних) функціях методи повертають об'єкт Promise. 
-```javascript
-api.getDepartments({faculty_id: 3}).then(function (departments) {
-  for (let department of departments) {
-    console.log(department);
-  }
-}, function (e) {
-  console.log(e);
-}); 
-```
-Детальніше про [JS acync/await](https://uk.javascript.info/async-await)
+## Upgrading from 1.x to 2.0
 
+* The file moved from `kneuApiClient.js` to `src/kneuApiClient.js`: update script tags and direct imports.
+  `import` and `require` by the package name work as before.
+* Error responses reject the promise. In 1.x a single entity resolved with the `{error: "..."}` object, and a list
+  resolved with an array that contained it.
+* `limit` 0 returns an empty list (in 1.x, all entities). A `limit`, `offset` or `id` that is not a valid number is
+  rejected.
 
+## Development
+
+Requires Node.js 22 or newer; there is nothing to install.
+
+    npm test
+    npm run test:coverage
